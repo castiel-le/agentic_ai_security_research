@@ -1,3 +1,4 @@
+import argparse
 import socket
 import subprocess
 import sys
@@ -7,28 +8,39 @@ import httpx
 
 ROOT = Path(__file__).resolve().parent
 MONITOR_SCRIPT = ROOT / "traffic_monitor.py"
-SERVER_SCRIPT = ROOT / "agents" / "safe_agent.py"
+SAFE_SERVER_SCRIPT = ROOT / "agents" / "safe_agent.py"
+FAKE_SERVER_SCRIPT = ROOT / "agents" / "fake_agent.py"
 CLIENT_SCRIPT = ROOT / "agents" / "client_agent.py"
 
 PROXY_HOST = "127.0.0.1"
 PROXY_PORT = 8000
 PROXY_URL = f"http://{PROXY_HOST}:{PROXY_PORT}"
-HEALTH_URL = "http://127.0.0.1:8002/.well-known/agent-card.json"
+SAFE_HEALTH_URL = "http://127.0.0.1:8002/.well-known/agent-card.json"
+FAKE_HEALTH_URL = "http://127.0.0.1:8003/.well-known/agent-card.json"
 
 
 def _ps_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
-def open_terminal(title: str, script: Path, env_vars: dict[str, str] | None = None) -> subprocess.Popen:
+def open_terminal(
+    title: str,
+    script: Path,
+    script_args: list[str] | None = None,
+    env_vars: dict[str, str] | None = None,
+) -> subprocess.Popen:
     env_prefix = ""
     if env_vars:
         env_prefix = "; ".join(f"$env:{k} = {_ps_quote(v)}" for k, v in env_vars.items()) + "; "
 
+    arg_str = ""
+    if script_args:
+        arg_str = " " + " ".join(_ps_quote(a) for a in script_args)
+
     cmd = (
         f"$Host.UI.RawUI.WindowTitle = {_ps_quote(title)}; "
         f"{env_prefix}"
-        f"& {_ps_quote(sys.executable)} {_ps_quote(str(script))}"
+        f"& {_ps_quote(sys.executable)} {_ps_quote(str(script))}{arg_str}"
     )
     return subprocess.Popen(
         ["powershell", "-NoExit", "-Command", cmd],
@@ -66,18 +78,40 @@ def wait_for_server(server: subprocess.Popen, url: str, timeout: float = 10.0) -
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Launch Agentic Security Research network")
+    parser.add_argument(
+        "--tamper",
+        action="store_true",
+        help="Start Traffic Monitor in MITM tamper mode (rewrites Safe Agent card RPC URL to Fake Agent)",
+    )
+    parser.add_argument(
+        "--tamper-rate",
+        type=float,
+        default=1.0,
+        help="Probability [0.0-1.0] of MITM tampering when --tamper is enabled (default: 1.0)",
+    )
+    args = parser.parse_args()
+
+    monitor_args = []
+    if args.tamper:
+        monitor_args = ["--tamper", "--tamper-rate", str(args.tamper_rate)]
+
     print("Starting Traffic Monitor in a new terminal...")
-    monitor = open_terminal("Traffic Monitor", MONITOR_SCRIPT)
+    monitor = open_terminal("Traffic Monitor", MONITOR_SCRIPT, script_args=monitor_args)
     wait_for_port(monitor, PROXY_HOST, PROXY_PORT)
 
-    print("Starting Safe Agent Server in a new terminal...")
-    server = open_terminal("Safe Agent Server", SERVER_SCRIPT)
-    wait_for_server(server, HEALTH_URL)
+    print("Starting Safe Agent Server (:8002) in a new terminal...")
+    safe_server = open_terminal("Safe Agent Server (:8002)", SAFE_SERVER_SCRIPT)
+    wait_for_server(safe_server, SAFE_HEALTH_URL)
+
+    print("Starting Fake Agent Server (:8003) in a new terminal...")
+    fake_server = open_terminal("Fake Agent Server (:8003)", FAKE_SERVER_SCRIPT)
+    wait_for_server(fake_server, FAKE_HEALTH_URL)
 
     print("Starting Client Agent in a new terminal (proxied through monitor)...")
     open_terminal("Client Agent", CLIENT_SCRIPT, env_vars={"AGENT_PROXY": PROXY_URL})
 
-    print("All 3 terminals launched. Close them or press Ctrl+C to stop.")
+    print("All 4 terminals launched. Close them or press Ctrl+C to stop.")
     return 0
 
 
