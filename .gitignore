@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 keys/*
 logs/
+/config/registry.json
+/config/registry_tls.json
+/state/
